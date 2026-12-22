@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mdsect"
+description = "List the sections of a Markdown file with their sizes, or print only the ones you need"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+dynamic = ["version"]
+
+[project.urls]
+Source = "https://github.com/dasomji/mdsect"
+
+[project.scripts]
+mdsect = "mdsect:main"
+
+[tool.setuptools]
+py-modules = ["mdsect"]
+
+[tool.setuptools.dynamic]
+version = { attr = "mdsect.__version__" }
