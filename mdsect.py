@@ -16,13 +16,25 @@ import sys
 import unicodedata
 from urllib.parse import unquote
 
-__version__ = '0.1.0'
+__version__ = '0.1.1'
 
 FENCE = re.compile(r' {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$')
+# A fence may open on the first line of a list item; the item's text column is where the fence belongs.
+ITEM = re.compile(r'(?: {0,3}(?:[-*+]|\d{1,9}[.)])(?: {1,4}|\t))+(?=`{3}|~{3})')
+AUTOLINK = re.compile(r'<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[^\s<>@]+@[^\s<>]+)>')
+# HTML blocks: literal ones end at their closing tag, the others at the next blank line.
+LITERAL = re.compile(r' {0,3}<(?:pre|script|style|textarea)(?=[\s>]|$)', re.I)
+LITERAL_END = re.compile(r'</(?:pre|script|style|textarea)>', re.I)
+BLOCK = re.compile(r' {0,3}</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|'
+                   r'dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|'
+                   r'iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|'
+                   r'table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[\s>]|/>|$)', re.I)
+LONE_TAG = re.compile(r' {0,3}<(?:/[A-Za-z][A-Za-z0-9-]*\s*|[A-Za-z][A-Za-z0-9-]*'
+                      r'(?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s"\'=<>`]+))?)*\s*/?)>\s*$')
 ATX = re.compile(r' {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$')
 SETEXT = re.compile(r' {0,3}(=+|-+)[ \t]*$')
-# Lines that cannot be the text of an underlined heading: lists, quotes, tables, HTML, indented code.
-NOT_TEXT = re.compile(r' {4}|\t| {0,3}(?:[-*+][ \t]|\d+[.)][ \t]|[>|<])')
+# Lines that cannot be the text of an underlined heading: lists, quotes, tables, rules, indented code.
+NOT_TEXT = re.compile(r' {4}|\t| {0,3}(?:[-*+][ \t]|\d+[.)][ \t]|[>|]| {0,3}([-*_])[ \t]*(?:\1[ \t]*){2,}$)')
 
 
 class Failure(Exception):
@@ -41,6 +53,7 @@ def heading_text(source):
     for index in range(0, len(parts), 3):
         text = re.sub(r'!\[[^\]]*\]\([^)]*\)', '', parts[index])
         text = re.sub(r'\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])', r'\1', text)
+        text = AUTOLINK.sub(r'\1', text)
         text = re.sub(r'<!--.*?-->|</?[A-Za-z][^>]*>', '', text)
         text = re.sub(r'(?<!\w)(_{1,3})(?=\S)(.+?)(?<=\S)\1(?!\w)', r'\2', text)
         shown.append(html.unescape(text))
@@ -52,6 +65,17 @@ def heading_text(source):
 def slug(text):
     kept = (c for c in text.lower() if c in ' -_' or unicodedata.category(c)[0] in 'LMN')
     return ''.join(kept).replace(' ', '-')
+
+
+def html_block(line, in_paragraph):
+    """The pattern that ends the HTML block starting on this line, or None."""
+    if re.match(r' {0,3}<!--', line):
+        return re.compile('-->')
+    if LITERAL.match(line):
+        return LITERAL_END
+    if BLOCK.match(line) or (LONE_TAG.match(line) and not in_paragraph):
+        return re.compile(r'^\s*$')
+    return None
 
 
 def frontmatter_end(lines):
@@ -69,7 +93,8 @@ def parse(text):
         lines.pop()
     sections, used = [], {}
     fence = None
-    comment = False
+    column = 0  # Text column of the list item the open fence belongs to.
+    html_end = None  # What ends the open HTML block.
     paragraph = 0  # Length of the paragraph directly above the current line.
 
     def add(level, source, start):
@@ -83,19 +108,26 @@ def parse(text):
     for index in range(frontmatter_end(lines), len(lines)):
         line = lines[index]
         above, paragraph = paragraph, 0
-        if comment:
-            comment = '-->' not in line
+        if html_end:
+            if html_end.search(line):
+                html_end = None
             continue
-        mark = FENCE.match(line)
+        if fence and column and line.strip() and len(line) - len(line.lstrip(' ')) < column:
+            fence = None  # The list item ended, and its fence with it.
         if fence:
+            mark = FENCE.match(line[column:])
             if mark and mark[1][0] == fence[0] and len(mark[1]) >= len(fence) and not mark[2].strip():
                 fence = None
             continue
+        item = ITEM.match(line)
+        column = len(item[0].expandtabs(4)) if item else 0
+        mark = FENCE.match(line[item.end():] if item else line)
         if mark:
             fence = mark[1]
             continue
-        if re.match(r' {0,3}<!--', line):
-            comment = '-->' not in line
+        opening = html_block(line, above)
+        if opening:
+            html_end = None if opening.search(line) else opening
             continue
         atx = ATX.match(line)
         if atx:

@@ -60,6 +60,8 @@ class Parse(unittest.TestCase):
             'A &amp; B': 'a--b',
             'Closed ##': 'closed',
             'C#': 'c',
+            'Contact <support@example.com>': 'contact-supportexamplecom',
+            'See <https://e.org/a>': 'see-httpseorga',
             'Tool [![build](https://e.org/b.svg)](https://e.org)': 'tool-',
             'Clone it <!-- omit in toc -->': 'clone-it-',
         }.items():
@@ -73,6 +75,15 @@ class Parse(unittest.TestCase):
     def test_inline_code_line_is_not_a_fence(self):
         self.assertEqual(anchors('```x``` text\n# Yes\n'), [(1, 'yes')])
 
+    def test_fence_opened_on_a_list_item_line(self):
+        self.assertEqual(anchors('- ```md\n  # no\n  ```\n\n## Install\n'), [(2, 'install')])
+        self.assertEqual(anchors('1. ~~~\n   # no\n   ~~~\n# A\n'), [(1, 'a')])
+        self.assertEqual(anchors('- ```\n  never closed\n\n# A\n'), [(1, 'a')])
+
+    def test_headings_in_html_blocks_are_literal(self):
+        self.assertEqual(anchors('# Setup\n\n<pre>\n# no\n\n# no\n</pre>\n\n# Usage\n'), [(1, 'setup'), (1, 'usage')])
+        self.assertEqual(anchors('<details>\n# no\n\n# Yes\n</details>\n'), [(1, 'yes')])
+
     def test_html_comments(self):
         self.assertEqual(anchors('<!-- one line -->\n# A\n<!--\n# no\n-->\n# B\n'), [(1, 'a'), (1, 'b')])
 
@@ -80,7 +91,7 @@ class Parse(unittest.TestCase):
         self.assertEqual(anchors('Title\n=====\n\nPart\n---\n\ntext\n'), [(1, 'title'), (2, 'part')])
 
     def test_rules_lists_and_tables_are_not_headings(self):
-        for text in ('text\n\n---\n', '- item\n---\n', 'a\nb\n---\n', '| a | b |\n---\n', '#hashtag\n', '#\n'):
+        for text in ('text\n\n---\n', '\n---\n---\n', '- item\n---\n', 'a\nb\n---\n', '| a | b |\n---\n', '#hashtag\n', '#\n'):
             with self.subTest(text):
                 self.assertEqual(anchors(text), [])
 
