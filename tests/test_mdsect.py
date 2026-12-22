@@ -80,6 +80,17 @@ class Parse(unittest.TestCase):
         self.assertEqual(anchors('1. ~~~\n   # no\n   ~~~\n# A\n'), [(1, 'a')])
         self.assertEqual(anchors('- ```\n  never closed\n\n# A\n'), [(1, 'a')])
 
+    def test_later_sections_survive_what_happens_in_a_list(self):
+        for text in ('- ```python\n\tprint("hello")\n  ```\n\n## Install\n',
+                     '- <span>Optional\n</span>\n## Install\n',
+                     '1. a\n2. ```\n   # no\n   ```\n## Install\n',
+                     '> # q\nInstall\n---\n',
+                     '10. step\n\n    ```\n    # no\n    ```\n\n## Install\n',
+                     '- a\n  - b\n\n    ```\n# Install\n'.replace('# I', '## I'),
+                     '- a\n\n  <pre>\n  # no\n## Install\n'):
+            with self.subTest(text):
+                self.assertEqual(anchors(text), [(2, 'install')])
+
     def test_headings_in_html_blocks_are_literal(self):
         self.assertEqual(anchors('# Setup\n\n<pre>\n# no\n\n# no\n</pre>\n\n# Usage\n'), [(1, 'setup'), (1, 'usage')])
         self.assertEqual(anchors('<details>\n# no\n\n# Yes\n</details>\n'), [(1, 'yes')])

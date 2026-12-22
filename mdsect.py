@@ -16,11 +16,10 @@ import sys
 import unicodedata
 from urllib.parse import unquote
 
-__version__ = '0.1.1'
+__version__ = '0.1.2'
 
 FENCE = re.compile(r' {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$')
-# A fence may open on the first line of a list item; the item's text column is where the fence belongs.
-ITEM = re.compile(r'(?: {0,3}(?:[-*+]|\d{1,9}[.)])(?: {1,4}|\t))+(?=`{3}|~{3})')
+ITEM = re.compile(r'( {0,3}(?:[-*+]|(\d{1,9})[.)]))( +|$)')
 AUTOLINK = re.compile(r'<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[^\s<>@]+@[^\s<>]+)>')
 # HTML blocks: literal ones end at their closing tag, the others at the next blank line.
 LITERAL = re.compile(r' {0,3}<(?:pre|script|style|textarea)(?=[\s>]|$)', re.I)
@@ -33,8 +32,7 @@ LONE_TAG = re.compile(r' {0,3}<(?:/[A-Za-z][A-Za-z0-9-]*\s*|[A-Za-z][A-Za-z0-9-]
                       r'(?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s"\'=<>`]+))?)*\s*/?)>\s*$')
 ATX = re.compile(r' {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$')
 SETEXT = re.compile(r' {0,3}(=+|-+)[ \t]*$')
-# Lines that cannot be the text of an underlined heading: lists, quotes, tables, rules, indented code.
-NOT_TEXT = re.compile(r' {4}|\t| {0,3}(?:[-*+][ \t]|\d+[.)][ \t]|[>|]| {0,3}([-*_])[ \t]*(?:\1[ \t]*){2,}$)')
+RULE = re.compile(r' {0,3}([-*_])[ \t]*(?:\1[ \t]*){2,}$')
 
 
 class Failure(Exception):
@@ -67,6 +65,17 @@ def slug(text):
     return ''.join(kept).replace(' ', '-')
 
 
+def interrupts(item, rest):
+    """Whether a list item may start directly below text: not when empty or numbered other than 1."""
+    return bool(rest[item.end():].strip()) and item[2] in (None, '1')
+
+
+def starts_block(rest):
+    item = ITEM.match(rest)
+    return bool(ATX.match(rest) or FENCE.match(rest) or RULE.match(rest) or html_block(rest, True)
+                or re.match(r' {0,3}>', rest) or (item and interrupts(item, rest)))
+
+
 def html_block(line, in_paragraph):
     """The pattern that ends the HTML block starting on this line, or None."""
     if re.match(r' {0,3}<!--', line):
@@ -92,10 +101,12 @@ def parse(text):
     if lines[-1] == '':
         lines.pop()
     sections, used = [], {}
+    items = []  # Text columns of the open list items, outermost first.
     fence = None
-    column = 0  # Text column of the list item the open fence belongs to.
     html_end = None  # What ends the open HTML block.
+    column = 0  # Text column of the list item that holds the open fence or HTML block.
     paragraph = 0  # Length of the paragraph directly above the current line.
+    loose = False  # Directly above is text in a list item or quote, which plain text continues.
 
     def add(level, source, start):
         base = anchor = slug(heading_text(source))
@@ -107,43 +118,88 @@ def parse(text):
 
     for index in range(frontmatter_end(lines), len(lines)):
         line = lines[index]
-        above, paragraph = paragraph, 0
+        text = line.lstrip(' \t')
+        indent = len(line[:len(line) - len(text)].expandtabs(4))
+        line = ' ' * indent + text
+        if not text.strip():
+            if html_end and html_end.search(''):
+                html_end = None
+            paragraph, loose = 0, False
+            continue
+        if indent < column:  # The list item ended, and its fence or HTML block with it.
+            fence = html_end = None
+            column = 0
         if html_end:
             if html_end.search(line):
                 html_end = None
             continue
-        if fence and column and line.strip() and len(line) - len(line.lstrip(' ')) < column:
-            fence = None  # The list item ended, and its fence with it.
         if fence:
             mark = FENCE.match(line[column:])
             if mark and mark[1][0] == fence[0] and len(mark[1]) >= len(fence) and not mark[2].strip():
                 fence = None
             continue
-        item = ITEM.match(line)
-        column = len(item[0].expandtabs(4)) if item else 0
-        mark = FENCE.match(line[item.end():] if item else line)
+
+        after_text = paragraph > 0 or loose
+        inside = [start for start in items if start <= indent]
+        rest = line[inside[-1] if inside else 0:]
+        sibling = len(inside) < len(items) and bool(ITEM.match(rest))  # The next item of an open list.
+        if (loose or len(inside) < len(items)) and after_text and not sibling and not starts_block(rest):
+            paragraph, loose = 0, True
+            continue
+        if len(inside) < len(items):
+            paragraph = 0
+        items, loose, new_item = inside, False, False
+        while not RULE.match(rest):
+            item = ITEM.match(rest)
+            if not item or (after_text and not sibling and not interrupts(item, rest)):
+                break
+            # Five or more spaces after the marker are one space and indented code.
+            width = len(item[1]) + (len(item[3]) if 1 <= len(item[3]) <= 4 else 1)
+            items = items + [(items[-1] if items else 0) + width]
+            rest = rest[width:]
+            after_text, paragraph, new_item = False, 0, True
+
+        column = items[-1] if items else 0
+        mark = FENCE.match(rest)
         if mark:
-            fence = mark[1]
+            fence, paragraph = mark[1], 0
             continue
-        opening = html_block(line, above)
+        opening = html_block(rest, after_text)
         if opening:
-            html_end = None if opening.search(line) else opening
+            html_end, paragraph = None if opening.search(rest) else opening, 0
             continue
-        atx = ATX.match(line)
+        column = 0
+        quote = re.match(r' {0,3}>(.*)', rest)
+        if quote:
+            inner = quote[1][1:] if quote[1][:1] == ' ' else quote[1]
+            paragraph, loose = 0, bool(inner.strip()) and not any(p.match(inner) for p in (ATX, FENCE, RULE))
+            continue
+        atx = ATX.match(rest)
         if atx:
             title = re.sub(r'(^|[ \t]+)#+$', '', atx[2] or '')
-            if title:
+            if title and not new_item:
                 add(len(atx[1]), title, index)
+            paragraph = 0
             continue
-        underline = SETEXT.match(line)
-        if underline and above == 1:
-            add(1 if underline[1][0] == '=' else 2, lines[index - 1], index - 1)
-            continue
-        if line.strip() and (above or not NOT_TEXT.match(line)):
-            paragraph = above + 1
+        underline = SETEXT.match(rest)
+        if underline and paragraph:
+            if paragraph == 1:
+                add(1 if underline[1][0] == '=' else 2, lines[index - 1], index - 1)
+            paragraph = 0
+        elif RULE.match(rest):
+            paragraph = 0
+        elif new_item:
+            loose = bool(rest.strip())
+        elif paragraph or not re.match(r' {4}| {0,3}\|', rest):  # Not indented code, not a table.
+            paragraph += 1
 
-    for index, section in enumerate(sections):
-        section.end = next((later.start for later in sections[index + 1:] if later.level <= section.level), len(lines))
+    open_sections = []
+    for section in sections:
+        while open_sections and open_sections[-1].level >= section.level:
+            open_sections.pop().end = section.start
+        open_sections.append(section)
+    for section in open_sections:
+        section.end = len(lines)
     return lines, sections
 
 
